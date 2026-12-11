@@ -1,6 +1,5 @@
 package dev.queryable.data.runtime;
 
-import java.lang.reflect.Field;
 import java.math.BigDecimal;
 import java.time.DateTimeException;
 import java.time.LocalDate;
@@ -17,7 +16,7 @@ import jakarta.data.metamodel.ComparableAttribute;
 import jakarta.data.metamodel.TextAttribute;
 import jakarta.data.restrict.Restrict;
 import jakarta.data.restrict.Restriction;
-import jakarta.persistence.EntityManager;
+import jakarta.persistence.EntityManagerFactory;
 import jakarta.persistence.metamodel.Attribute.PersistentAttributeType;
 import jakarta.persistence.metamodel.EntityType;
 import jakarta.persistence.metamodel.SingularAttribute;
@@ -27,67 +26,138 @@ import jakarta.ws.rs.core.MultivaluedMap;
 import org.jboss.resteasy.reactive.server.core.ResteasyReactiveRequestContext;
 import org.jboss.resteasy.reactive.server.core.parameters.ParameterExtractor;
 
-import dev.queryable.data.Q;
-import dev.queryable.data.QLike;
 import io.quarkus.arc.Arc;
+import io.quarkus.runtime.annotations.RecordableConstructor;
 
 public final class RestrictionExtractor implements ParameterExtractor {
     private final String entityName;
+    private final List<FilterField> fields;
+    private volatile Configuration configuration;
 
-    public RestrictionExtractor(String entityName) {
+    @RecordableConstructor
+    public RestrictionExtractor(String entityName, List<FilterField> fields) {
         this.entityName = entityName;
+        this.fields = List.copyOf(fields);
     }
 
     public String getEntityName() {
         return entityName;
     }
 
-    @Override
-    public Object extractParameter(ResteasyReactiveRequestContext context) {
-        try {
-            Class<?> entity = Class.forName(entityName, false, Thread.currentThread().getContextClassLoader());
-            return extract(entity, context.getUriInfo().getQueryParameters());
-        } catch (ClassNotFoundException e) {
-            throw new IllegalStateException("Queryable entity not found: " + entityName, e);
+    public List<FilterField> getFields() {
+        return fields;
+    }
+
+    public static final class FilterField {
+        private final String name;
+        private final String equalAlias;
+        private final String equality;
+        private final String likeAlias;
+        private final String positive;
+
+        @RecordableConstructor
+        public FilterField(String name, String equalAlias, String equality, String likeAlias, String positive) {
+            this.name = name;
+            this.equalAlias = equalAlias;
+            this.equality = equality;
+            this.likeAlias = likeAlias;
+            this.positive = positive;
+        }
+
+        public String getName() {
+            return name;
+        }
+
+        public String getEqualAlias() {
+            return equalAlias;
+        }
+
+        public String getEquality() {
+            return equality;
+        }
+
+        public String getLikeAlias() {
+            return likeAlias;
+        }
+
+        public String getPositive() {
+            return positive;
         }
     }
 
-    private <T> Restriction<T> extract(Class<T> entity, MultivaluedMap<String, String> parameters) {
-        EntityManager em = Arc.container().instance(EntityManager.class).get();
-        EntityType<T> entityType = em.getMetamodel().entity(entity);
-        List<Restriction<T>> restrictions = new ArrayList<>();
+    private record ResolvedField(FilterField field, Class<?> type) {
+    }
+
+    private record Configuration(Class<?> entity, List<ResolvedField> fields, Set<String> allowed) {
+    }
+
+    @Override
+    public Object extractParameter(ResteasyReactiveRequestContext context) {
+        Configuration config = configuration();
+        return extract(config.entity(), config, context.getUriInfo().getQueryParameters());
+    }
+
+    private Configuration configuration() {
+        Configuration result = configuration;
+        if (result != null) {
+            return result;
+        }
+        synchronized (this) {
+            if (configuration == null) {
+                configuration = resolveConfiguration();
+            }
+            return configuration;
+        }
+    }
+
+    private Configuration resolveConfiguration() {
+        Class<?> entity;
+        try {
+            entity = Class.forName(entityName, false, Thread.currentThread().getContextClassLoader());
+        } catch (ClassNotFoundException e) {
+            throw new IllegalStateException("Queryable entity not found: " + entityName, e);
+        }
+        EntityManagerFactory emf = Arc.container().instance(EntityManagerFactory.class).get();
+        EntityType<?> entityType = emf.getMetamodel().entity(entity);
+        List<ResolvedField> resolved = new ArrayList<>();
         Set<String> allowed = new HashSet<>();
-        for (Class<?> type = entity; type != null && type != Object.class; type = type.getSuperclass()) {
-            for (Field field : type.getDeclaredFields()) {
-                Q equal = field.getAnnotation(Q.class);
-                QLike like = field.getAnnotation(QLike.class);
-                if (equal == null && like == null) {
-                    continue;
+        for (FilterField field : fields) {
+            SingularAttribute<?, ?> attribute;
+            try {
+                attribute = entityType.getSingularAttribute(field.name);
+            } catch (IllegalArgumentException e) {
+                throw new IllegalStateException("Annotated field is not a singular entity attribute: "
+                        + entityName + "." + field.name, e);
+            }
+            if (attribute.getPersistentAttributeType() != PersistentAttributeType.BASIC && !attribute.isId()) {
+                throw new IllegalStateException("Annotated field must be a basic attribute: " + entityName + "." + field.name);
+            }
+            if (field.equalAlias != null) {
+                register(allowed, field.equality, "in." + field.equalAlias, "range." + field.equalAlias,
+                        "erange." + field.equalAlias);
+            }
+            if (field.likeAlias != null) {
+                if (attribute.getJavaType() != String.class) {
+                    throw new IllegalStateException("@QLike requires a String field: " + entityName + "." + field.name);
                 }
-                SingularAttribute<? super T, ?> attribute;
-                try {
-                    attribute = entityType.getSingularAttribute(field.getName());
-                } catch (IllegalArgumentException e) {
-                    throw new IllegalStateException("Annotated field is not a singular entity attribute: " + field, e);
-                }
-                if (attribute.getPersistentAttributeType() != PersistentAttributeType.BASIC && !attribute.isId()) {
-                    throw new IllegalStateException("Annotated field must be a basic attribute: " + field);
-                }
-                if (equal != null) {
-                    String alias = equal.name().isBlank() ? field.getName() : equal.name();
-                    String equality = parameter(equal.prefix(), alias);
-                    register(allowed, equality, "in." + alias, "range." + alias, "erange." + alias);
-                    addTyped(entity, field.getName(), alias, equality, attribute.getJavaType(), parameters, restrictions);
-                }
-                if (like != null) {
-                    if (attribute.getJavaType() != String.class) {
-                        throw new IllegalStateException("@QLike requires a String field: " + field);
-                    }
-                    String alias = like.name().isBlank() ? field.getName() : like.name();
-                    String positive = parameter(like.prefix(), alias);
-                    register(allowed, positive, "notlike." + alias, "ie." + alias, "nie." + alias);
-                    addLike(entity, field.getName(), alias, positive, parameters, restrictions);
-                }
+                register(allowed, field.positive, "notlike." + field.likeAlias, "ie." + field.likeAlias,
+                        "nie." + field.likeAlias);
+            }
+            resolved.add(new ResolvedField(field, attribute.getJavaType()));
+        }
+        return new Configuration(entity, List.copyOf(resolved), Set.copyOf(allowed));
+    }
+
+    private <T> Restriction<T> extract(Class<T> entity, Configuration configuration,
+            MultivaluedMap<String, String> parameters) {
+        List<Restriction<T>> restrictions = new ArrayList<>();
+        for (ResolvedField resolved : configuration.fields()) {
+            FilterField field = resolved.field();
+            if (field.equalAlias != null) {
+                addTyped(entity, field.name, field.equalAlias, field.equality, resolved.type(), parameters, restrictions);
+            }
+            if (field.likeAlias != null) {
+                addLike(entity, field.name, field.likeAlias, field.positive, parameters, restrictions);
             }
         }
         for (String name : parameters.keySet()) {
@@ -96,15 +166,11 @@ public final class RestrictionExtractor implements ParameterExtractor {
                 throw new BadRequestException("Filter operator is not supported by this prototype: " + name);
             }
             if (List.of("obj.", "in.", "range.", "erange.", "like.", "notlike.", "ie.", "nie.")
-                    .stream().anyMatch(name::startsWith) && !allowed.contains(name)) {
+                    .stream().anyMatch(name::startsWith) && !configuration.allowed().contains(name)) {
                 throw new BadRequestException("Unsupported filter: " + name);
             }
         }
         return restrictions.isEmpty() ? Restrict.unrestricted() : Restrict.all(restrictions);
-    }
-
-    private static String parameter(String prefix, String name) {
-        return prefix.isBlank() ? name : prefix + "." + name;
     }
 
     private static void register(Set<String> allowed, String... names) {

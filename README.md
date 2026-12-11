@@ -144,6 +144,12 @@ APIs and does not generate an application repository.
 Secure the paths with Quarkus HTTP authorization policies before deployment.
 Filters and `/count` are not authorization mechanisms.
 
+Filter annotations and their parameter names are discovered at build time,
+including on inherited fields; duplicate parameter mappings fail the build.
+Hibernate's JPA metamodel is resolved and validated once per extractor at
+runtime, so the mapped attribute type remains authoritative for property access
+and other JPA mappings.
+
 ## Test
 
 ```sh

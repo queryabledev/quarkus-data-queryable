@@ -1,18 +1,28 @@
 package dev.queryable.data.deployment;
 
+import java.io.IOException;
+import java.io.InputStream;
+import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
 import org.jboss.jandex.AnnotationInstance;
 import org.jboss.jandex.AnnotationTarget;
+import org.jboss.jandex.ClassInfo;
 import org.jboss.jandex.DotName;
+import org.jboss.jandex.IndexView;
+import org.jboss.jandex.Indexer;
 import org.jboss.jandex.Type;
 import org.jboss.resteasy.reactive.server.core.parameters.ParameterExtractor;
 import org.jboss.resteasy.reactive.server.processor.scanning.MethodScanner;
 
 import dev.queryable.data.runtime.RestrictionExtractor;
+import dev.queryable.data.runtime.RestrictionExtractor.FilterField;
 import dev.queryable.data.runtime.GeneratedResource;
+import dev.queryable.data.Q;
+import dev.queryable.data.QLike;
 import dev.queryable.data.QRs;
 import io.quarkus.data.hibernate.managed.reactive.ReactiveManagedEntity;
 import io.quarkus.data.hibernate.record.reactive.ReactiveRecordEntity;
@@ -44,6 +54,8 @@ import jakarta.ws.rs.core.Response;
 public class QueryableProcessor {
     private static final DotName RESTRICTION = DotName.createSimple(Restriction.class);
     private static final DotName QRS = DotName.createSimple(QRs.class);
+    private static final DotName Q = DotName.createSimple(Q.class);
+    private static final DotName QLIKE = DotName.createSimple(QLike.class);
 
     @BuildStep
     void generateResources(CombinedIndexBuildItem index, BuildProducer<GeneratedJaxRsResourceBuildItem> resources,
@@ -140,7 +152,8 @@ public class QueryableProcessor {
     }
 
     @BuildStep
-    MethodScannerBuildItem restrictions() {
+    MethodScannerBuildItem restrictions(CombinedIndexBuildItem combinedIndex) {
+        IndexView index = combinedIndex.getIndex();
         return new MethodScannerBuildItem(new MethodScanner() {
             @Override
             public ParameterExtractor handleCustomParameter(Type type, Map<DotName, AnnotationInstance> annotations,
@@ -153,8 +166,74 @@ public class QueryableProcessor {
                         || type.asParameterizedType().arguments().get(0).kind() != Type.Kind.CLASS) {
                     throw new IllegalArgumentException("Expected a Restriction<Entity> method parameter");
                 }
-                return new RestrictionExtractor(type.asParameterizedType().arguments().get(0).name().toString());
+                DotName entity = type.asParameterizedType().arguments().get(0).name();
+                return new RestrictionExtractor(entity.toString(), filterFields(index, entity));
             }
         });
+    }
+
+    static List<FilterField> filterFields(IndexView index, DotName entity) {
+        List<FilterField> fields = new ArrayList<>();
+        Set<String> allowed = new HashSet<>();
+        for (DotName name = entity; name != null && !name.toString().equals(Object.class.getName());) {
+            ClassInfo type = index.getClassByName(name);
+            if (type == null) {
+                String resource = name.toString().replace('.', '/') + ".class";
+                try (InputStream stream = Thread.currentThread().getContextClassLoader().getResourceAsStream(resource)) {
+                    if (stream == null) {
+                        throw new IllegalStateException("Queryable entity superclass not found: " + name);
+                    }
+                    Indexer indexer = new Indexer();
+                    indexer.index(stream);
+                    type = indexer.complete().getClassByName(name);
+                } catch (IOException e) {
+                    throw new IllegalStateException("Unable to index queryable entity class: " + name, e);
+                }
+            }
+            for (var field : type.fieldsInDeclarationOrder()) {
+                AnnotationInstance equal = field.declaredAnnotation(Q);
+                AnnotationInstance like = field.declaredAnnotation(QLIKE);
+                if (equal == null && like == null) {
+                    continue;
+                }
+                String equalAlias = alias(equal, field.name());
+                String likeAlias = alias(like, field.name());
+                String equality = parameter(equal, equalAlias, "obj");
+                String positive = parameter(like, likeAlias, "like");
+                if (equal != null) {
+                    register(allowed, equality, "in." + equalAlias, "range." + equalAlias, "erange." + equalAlias);
+                }
+                if (like != null) {
+                    register(allowed, positive, "notlike." + likeAlias, "ie." + likeAlias, "nie." + likeAlias);
+                }
+                fields.add(new FilterField(field.name(), equalAlias, equality, likeAlias, positive));
+            }
+            name = type.superName();
+        }
+        return fields;
+    }
+
+    private static void register(Set<String> allowed, String... names) {
+        for (String name : names) {
+            if (!allowed.add(name)) {
+                throw new IllegalStateException("Duplicate query parameter mapping: " + name);
+            }
+        }
+    }
+
+    private static String alias(AnnotationInstance annotation, String field) {
+        if (annotation == null) {
+            return null;
+        }
+        String name = annotation.value("name") == null ? "" : annotation.value("name").asString();
+        return name.isBlank() ? field : name;
+    }
+
+    private static String parameter(AnnotationInstance annotation, String alias, String defaultPrefix) {
+        if (annotation == null) {
+            return null;
+        }
+        String prefix = annotation.value("prefix") == null ? defaultPrefix : annotation.value("prefix").asString();
+        return prefix.isBlank() ? alias : prefix + "." + alias;
     }
 }
