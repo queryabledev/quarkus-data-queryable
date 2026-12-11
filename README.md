@@ -140,15 +140,65 @@ Hibernate's adapter, as in Hibernate's generated repository implementations. Thi
 prototype currently uses experimental/internal Quarkus Data and Hibernate
 APIs and does not generate an application repository.
 
-**Security:** generated CRUD endpoints have no authorization rules by default.
-Secure the paths with Quarkus HTTP authorization policies before deployment.
-Filters and `/count` are not authorization mechanisms.
-
 Filter annotations and their parameter names are discovered at build time,
 including on inherited fields; duplicate parameter mappings fail the build.
 Hibernate's JPA metamodel is resolved and validated once per extractor at
 runtime, so the mapped attribute type remains authoritative for property access
 and other JPA mappings.
+
+## Security considerations
+
+This is an experimental prototype, not a production-ready security solution.
+Generated CRUD endpoints have no authorization rules by default. Restrict access
+to every endpoint and enforce row-level and tenant authorization on the server:
+optional client filters and the unfiltered `/count` endpoint are not access
+controls.
+
+The prototype accepts filters only for fields annotated with `@Q` or `@QLike`,
+but this does not restrict which fields can be requested for sorting. Filtering,
+sorting and pagination can reveal information or trigger expensive queries.
+There are no explicit prototype-level limits on page size or `IN` list length.
+SQL `LIKE` wildcards in user input are interpreted as patterns.
+
+In the tested Quarkus 4.0.2 / Hibernate ORM 8.0.0.CR2 configuration, Hibernate's
+Jakarta Data restriction adapter renders filter values as SQL literals in the
+generated query rather than JDBC bind parameters. This is an implementation
+detail of the tested adapter, not an inherent requirement of `Restriction`.
+Hibernate handles literal rendering; the prototype does not concatenate input
+into SQL itself. The SQL observed with H2 escaped quotes, but correct rendering
+must not be assumed for every database, dialect or configuration.
+
+The [integration test](integration-tests/src/test/java/dev/queryable/example/RestrictionEndpointTest.java)
+includes focused SQL injection probes using quotes, `OR 1=1` and SQL comments
+in equality, `LIKE` and `IN` filters, consistent with the detection techniques
+described in the [OWASP Web Security Testing Guide](https://owasp.org/www-project-web-security-testing-guide/v42/4-Web_Application_Security_Testing/07-Input_Validation_Testing/05-Testing_for_SQL_Injection).
+These probes did not reveal SQL injection on H2; they are not an exhaustive
+security assessment and do not establish safety on other databases. OWASP
+recommends [parameterized queries](https://cheatsheetseries.owasp.org/cheatsheets/SQL_Injection_Prevention_Cheat_Sheet.html)
+for untrusted values and allow-lists for dynamic query structure.
+
+Further tests suggested by the OWASP guide, **not yet run**, include boolean
+conditions, comments, and non-numeric values. With the existing fixtures, the
+expected results for `/assets` are:
+
+| Parameter | Value | Expected result |
+| --- | --- | --- |
+| `obj.name` | `Alpha' AND '1'='1` | No results |
+| `obj.name` | `Alpha' AND '1'='2` | No results |
+| `obj.name` | `Alpha' /*` | No results; no SQL error |
+| `obj.name` | `O'Reilly` | No results; no SQL error (quotes are valid input) |
+| `obj.cost` | `10 OR 1=1` | HTTP 400; not a number |
+
+For example, `curl` URL-encodes the query parameter:
+
+```sh
+curl -G 'http://localhost:8080/assets' \
+  --data-urlencode "obj.name=Alpha' AND '1'='1"
+```
+
+Similar tests can target `like.name` and `in.name`, with expectations adjusted
+for their semantics: `%` and `_` are valid `LIKE` wildcards. Repeat testing
+against each database and configuration intended for use, not only H2.
 
 ## Test
 

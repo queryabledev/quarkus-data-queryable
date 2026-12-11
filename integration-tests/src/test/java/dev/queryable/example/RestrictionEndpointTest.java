@@ -85,6 +85,16 @@ class RestrictionEndpointTest {
     }
 
     @Test
+    void treatsSqlInjectionPayloadsAsFilterValues() {
+        given().queryParam("obj.name", "Alpha' OR 1=1 --").when().get("/assets").then()
+                .statusCode(200).body("$", hasSize(0));
+        given().queryParam("like.name", "Alpha%' OR 1=1 --").when().get("/assets").then()
+                .statusCode(200).body("$", hasSize(0));
+        given().queryParam("in.name", "Alpha,Gamma') OR 1=1 --").when().get("/assets").then()
+                .statusCode(200).body("name", contains("Alpha"));
+    }
+
+    @Test
     void likeAndDefaultOrder() {
         given().when().get("/assets").then().statusCode(200).body("name", contains("Alpha", "Gamma", "Beta"));
         given().queryParam("like.name", "a").when().get("/assets").then()
