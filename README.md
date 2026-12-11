@@ -1,4 +1,4 @@
-# Quarkus Data Queryable
+# Quarkus Data Queryable (archived idea)
 
 Experimental prototype for Quarkus 4.0.2. It builds Jakarta Data
 `Restriction<T>` objects from request parameters, generates REST CRUD endpoints,
