@@ -14,6 +14,8 @@ import org.jboss.resteasy.reactive.server.processor.scanning.MethodScanner;
 import dev.queryable.data.runtime.RestrictionExtractor;
 import dev.queryable.data.runtime.GeneratedResource;
 import dev.queryable.data.QRs;
+import io.quarkus.data.hibernate.managed.reactive.ReactiveManagedEntity;
+import io.quarkus.data.hibernate.record.reactive.ReactiveRecordEntity;
 import io.quarkus.data.hibernate.deployment.QuarkusDataEntityClassBuildItem;
 import io.quarkus.deployment.annotations.BuildProducer;
 import io.quarkus.deployment.annotations.BuildStep;
@@ -47,6 +49,11 @@ public class QueryableProcessor {
     void generateResources(CombinedIndexBuildItem index, BuildProducer<GeneratedJaxRsResourceBuildItem> resources,
             BuildProducer<QuarkusDataEntityClassBuildItem> entities) {
         Set<String> paths = new HashSet<>();
+        Set<DotName> reactiveEntities = new HashSet<>();
+        index.getIndex().getAllKnownImplementations(DotName.createSimple(ReactiveManagedEntity.class))
+                .forEach(type -> reactiveEntities.add(type.name()));
+        index.getIndex().getAllKnownImplementations(DotName.createSimple(ReactiveRecordEntity.class))
+                .forEach(type -> reactiveEntities.add(type.name()));
         for (AnnotationInstance annotation : index.getIndex().getAnnotations(QRS)) {
             if (annotation.target().kind() != AnnotationTarget.Kind.CLASS
                     || !annotation.target().asClass().hasDeclaredAnnotation(DotName.createSimple(Entity.class))) {
@@ -57,6 +64,9 @@ public class QueryableProcessor {
                 throw new IllegalStateException("Invalid or duplicate @QRs path: " + path);
             }
             String entity = annotation.target().asClass().name().toString();
+            if (reactiveEntities.contains(annotation.target().asClass().name())) {
+                throw new IllegalStateException("@QRs does not yet support reactive entities: " + entity);
+            }
             entities.produce(new QuarkusDataEntityClassBuildItem(annotation.target().asClass()));
             try (ClassCreator creator = ClassCreator.builder()
                     .classOutput(new GeneratedJaxRsResourceGizmoAdaptor(resources))

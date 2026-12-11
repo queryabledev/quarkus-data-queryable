@@ -4,13 +4,21 @@ import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasSize;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
+
+import jakarta.inject.Inject;
+import javax.sql.DataSource;
 
 import io.quarkus.test.junit.QuarkusTest;
 
 @QuarkusTest
 class RestrictionEndpointTest {
+    @Inject
+    DataSource dataSource;
+
     @Test
     void equalityAndInComposeWithQuarkusOrdering() {
         given().queryParam("obj.active", "true").queryParam("in.name", "Alpha,Gamma")
@@ -132,5 +140,79 @@ class RestrictionEndpointTest {
                 .body("name", equalTo("Generated"));
         given().when().get("/generated-widgets/not-a-number").then().statusCode(400);
         given().when().delete("/generated-widgets/" + id).then().statusCode(204);
+    }
+
+    @Test
+    void recordEntityCrudFilteringAndPagination() {
+        int alpha = given().contentType("application/json").body("""
+                {"name":"Alpha","createdOn":"2026-01-01"}
+                """).when().post("/record-assets").then().statusCode(201).extract().path("id");
+        int beta = given().contentType("application/json").body("""
+                {"name":"Beta","createdOn":"2026-06-15"}
+                """).when().post("/record-assets").then().statusCode(201).extract().path("id");
+        given().when().get("/record-assets/" + alpha).then().statusCode(200).body("name", equalTo("Alpha"));
+        given().when().get("/record-assets/count").then().statusCode(200).body(equalTo("2"));
+        given().queryParam("erange.createdOn", "2026-01-01,2026-12-31").queryParam("sort", "-name")
+                .queryParam("page", 1).queryParam("size", 1).when().get("/record-assets").then()
+                .statusCode(200).body("name", contains("Beta"));
+        given().queryParam("like.name", "alp").when().get("/record-assets").then()
+                .statusCode(200).body("name", contains("Alpha"));
+        given().contentType("application/json").body("""
+                {"name":"Updated","createdOn":"2026-01-01"}
+                """).when().put("/record-assets/" + alpha).then().statusCode(200).body("id", equalTo(alpha));
+        given().when().get("/record-assets/" + alpha).then().statusCode(200).body("name", equalTo("Updated"));
+        given().contentType("application/json").body("{\"id\":" + beta + ",\"name\":\"Invalid\"}")
+                .when().put("/record-assets/" + alpha).then().statusCode(400);
+        given().when().delete("/record-assets/" + alpha).then().statusCode(204);
+        given().when().delete("/record-assets/" + beta).then().statusCode(204);
+        given().when().get("/record-assets/" + alpha).then().statusCode(404);
+    }
+
+    @Test
+    void recordEntityCustomId() {
+        given().contentType("application/json").body("""
+                {"id":"record-1","name":"First"}
+                """).when().post("/record-widgets").then().statusCode(201).body("id", equalTo("record-1"));
+        given().contentType("application/json").body("""
+                {"name":"Updated"}
+                """).when().put("/record-widgets/record-1").then().statusCode(200)
+                .body("id", equalTo("record-1"));
+        given().queryParam("obj.name", "Updated").when().get("/record-widgets").then()
+                .statusCode(200).body("id", contains("record-1"));
+        given().when().delete("/record-widgets/record-1").then().statusCode(204);
+        given().when().delete("/record-widgets/record-1").then().statusCode(404);
+    }
+
+    @Test
+    void recordEntityWithGeneratedCustomId() {
+        String id = given().contentType("application/json").body("""
+                {"name":"Generated"}
+                """).when().post("/record-custom-id-assets").then().statusCode(201).extract().path("id");
+        assertTrue(id != null && !id.isBlank());
+        given().when().get("/record-custom-id-assets/" + id).then().statusCode(200)
+                .body("name", equalTo("Generated"));
+        given().contentType("application/json").body("""
+                {"name":"Changed"}
+                """).when().put("/record-custom-id-assets/" + id).then().statusCode(200)
+                .body("id", equalTo(id));
+        given().when().get("/record-custom-id-assets/" + id).then().statusCode(200)
+                .body("name", equalTo("Changed"));
+        given().when().delete("/record-custom-id-assets/" + id).then().statusCode(204);
+    }
+
+    @Test
+    void recordInsertDoesNotCascadePersistence() throws Exception {
+        int id = given().contentType("application/json").body("""
+                {"name":"Record","children":[{"name":"not-cascaded"}]}
+                """).when().post("/record-cascade-assets").then().statusCode(201).extract().path("id");
+        try (var connection = dataSource.getConnection();
+                var statement = connection.prepareStatement("select count(*) from RecordCascadeChild where name = ?")) {
+            statement.setString(1, "not-cascaded");
+            try (var result = statement.executeQuery()) {
+                assertTrue(result.next());
+                assertEquals(0, result.getLong(1));
+            }
+        }
+        given().when().delete("/record-cascade-assets/" + id).then().statusCode(204);
     }
 }

@@ -54,6 +54,37 @@ GET /developers?erange.createdOn=2026-01-01,2026-12-31
 GET /developers?range.createdOn=2026-01-01,2026-12-31&sort=-name&page=1&size=10
 ```
 
+### Session models
+
+The generated endpoints support both blocking models:
+
+| Entity | Session | ID |
+| --- | --- | --- |
+| `ManagedEntity` or a plain `@Entity` | Stateful | Default `Long` or a supported custom ID |
+| `RecordEntity` or `RecordEntity.CustomId` | Stateless | Default `Long` or a supported custom ID |
+
+For example:
+
+```java
+@Entity
+@QRs("/assets")
+public class Asset extends RecordEntity {
+    @Q
+    @QLike
+    public String name;
+}
+```
+
+For a custom identifier, an entity can implement `RecordEntity.CustomId` and
+declare its own `@Id`, or extend a `WithId` variant. Record operations use
+`insert`, explicit `update`, and `delete` with a `StatelessSession`. There is
+no automatic dirty checking, cascading, or lazy association loading. Fetch
+associations explicitly in the application instead of relying on generated
+endpoints to initialize them.
+
+Reactive managed and reactive record models are **not supported**; applying
+`@QRs` to either fails the build rather than silently using blocking operations.
+
 ## Prototype scope
 
 These are **new, separate annotations**, not a dependency on or a complete
@@ -86,9 +117,9 @@ missing body ID populate it from the path; property-based ID access requires a
 setter. It uses the default persistence unit; multiple persistence units and
 native-image compatibility have not been verified.
 
-The generated resource uses a managed Quarkus Data repository adapter for
-CRUD. Dynamic search applies Jakarta Data restrictions with Hibernate's
-adapter, as in Hibernate's generated repository implementations. This
+The generated resource uses a managed or stateless Quarkus Data repository
+adapter for CRUD. Dynamic search applies Jakarta Data restrictions with
+Hibernate's adapter, as in Hibernate's generated repository implementations. This
 prototype currently uses experimental/internal Quarkus Data and Hibernate
 APIs and does not generate an application repository.
 

@@ -17,10 +17,14 @@ import jakarta.ws.rs.BadRequestException;
 import jakarta.ws.rs.core.Response;
 
 import org.hibernate.Session;
+import org.hibernate.SharedSessionContract;
+import org.hibernate.StatelessSession;
 import org.hibernate.query.restriction.JakartaDataRestriction;
 
 import dev.queryable.data.QOrders;
 import io.quarkus.data.hibernate.ManagedRepository;
+import io.quarkus.data.hibernate.RecordRepository;
+import io.quarkus.data.hibernate.record.blocking.BlockingRecordEntity;
 import io.quarkus.data.hibernate.runtime.spi.PanacheBlockingOperations;
 import io.quarkus.data.hibernate.runtime.spi.PanacheOperations;
 
@@ -51,8 +55,7 @@ public abstract class GeneratedResource<T> {
         if (value == null) {
             throw new BadRequestException("Entity body is required");
         }
-        repository().persist(value);
-        entityManager.flush();
+        repository().create(value);
         return Response.status(Response.Status.CREATED).entity(value).build();
     }
 
@@ -71,7 +74,7 @@ public abstract class GeneratedResource<T> {
         } else if (!Objects.equals(supplied, key)) {
             throw new BadRequestException("Entity id does not match path id");
         }
-        return Response.ok(repository().getSession().merge(value)).build();
+        return Response.ok(repository().updateValue(value)).build();
     }
 
     protected Response deleteInternal(String id) {
@@ -84,7 +87,7 @@ public abstract class GeneratedResource<T> {
     }
 
     private Repository repository() {
-        return new Repository();
+        return BlockingRecordEntity.class.isAssignableFrom(entity) ? new RecordAdapter() : new ManagedAdapter();
     }
 
     private SingularAttribute<? super T, ?> idAttribute() {
@@ -139,38 +142,29 @@ public abstract class GeneratedResource<T> {
         }
     }
 
-    private final class Repository implements ManagedRepository.CustomId<T, Object> {
-        private PanacheBlockingOperations operations() {
-            return PanacheOperations.getBlockingManaged();
-        }
+    private abstract class Repository {
+        abstract PanacheBlockingOperations operations();
 
-        @Override
-        public Session getSession() {
-            return operations().getSession(entity);
-        }
+        abstract SharedSessionContract session();
 
-        @Override
         public T findById(Object id) {
             return entity.cast(operations().findById(entity, id));
         }
 
-        @Override
-        public Void persist(T value) {
-            return operations().persist(value);
-        }
+        abstract void create(T value);
 
-        @Override
+        abstract T updateValue(T value);
+
         public Void delete(T value) {
             return operations().delete(value);
         }
 
-        @Override
         public Long count() {
             return operations().count(entity);
         }
 
         List<T> search(Restriction<T> restriction, PageRequest page, Order<T> order) {
-            var builder = getSession().getCriteriaBuilder();
+            var builder = session().getCriteriaBuilder();
             var query = builder.createQuery(entity);
             var root = query.from(entity);
             JakartaDataRestriction.applyRestriction(restriction, query, root, builder);
@@ -184,8 +178,79 @@ public abstract class GeneratedResource<T> {
             if (offset > Integer.MAX_VALUE) {
                 throw new BadRequestException("Page offset is too large");
             }
-            return getSession().createSelectionQuery(query).setFirstResult((int) offset)
+            return session().createSelectionQuery(query).setFirstResult((int) offset)
                     .setMaxResults(page.size()).getResultList();
+        }
+    }
+
+    private final class ManagedAdapter extends Repository implements ManagedRepository.CustomId<T, Object> {
+        @Override
+        PanacheBlockingOperations operations() {
+            return PanacheOperations.getBlockingManaged();
+        }
+
+        @Override
+        public Session getSession() {
+            return operations().getSession(entity);
+        }
+
+        @Override
+        SharedSessionContract session() {
+            return getSession();
+        }
+
+        @Override
+        public Void persist(T value) {
+            return operations().persist(value);
+        }
+
+        @Override
+        void create(T value) {
+            persist(value);
+            entityManager.flush();
+        }
+
+        @Override
+        T updateValue(T value) {
+            return getSession().merge(value);
+        }
+    }
+
+    private final class RecordAdapter extends Repository implements RecordRepository.CustomId<T, Object> {
+        @Override
+        PanacheBlockingOperations operations() {
+            return PanacheOperations.getBlockingStateless();
+        }
+
+        @Override
+        public StatelessSession getSession() {
+            return operations().getStatelessSession(entity);
+        }
+
+        @Override
+        SharedSessionContract session() {
+            return getSession();
+        }
+
+        @Override
+        public Void insert(T value) {
+            return operations().insert(value);
+        }
+
+        @Override
+        public Void update(T value) {
+            return operations().update(value);
+        }
+
+        @Override
+        void create(T value) {
+            insert(value);
+        }
+
+        @Override
+        T updateValue(T value) {
+            update(value);
+            return value;
         }
     }
 }
