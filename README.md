@@ -6,27 +6,35 @@ and uses Quarkus Data's existing REST support for `PageRequest` and `Order`.
 
 ## Usage
 
-Annotate the entity fields that may be filtered:
+Annotate the entity fields that may be filtered. For example, the integration
+application's [`Asset`](integration-tests/src/main/java/dev/queryable/example/Asset.java)
+includes these fields:
 
 ```java
+import java.time.LocalDate;
+import jakarta.persistence.Entity;
+
 import dev.queryable.data.Q;
 import dev.queryable.data.QLike;
 import dev.queryable.data.QOrderBy;
 import dev.queryable.data.QRs;
+import io.quarkus.data.hibernate.ManagedEntity;
 
 @Entity
-@QRs("/developers")
-@QOrderBy("surname asc,name asc")
-public class Developer extends ManagedEntity {
+@QRs("/assets")
+@QOrderBy("active desc,name asc")
+public class Asset extends ManagedEntity {
     @Q
     @QLike
     public String name;
 
     @Q
-    public String surname;
+    public boolean active;
 
     @Q
     public LocalDate createdOn;
+
+    // Other fields omitted.
 }
 ```
 
@@ -35,24 +43,27 @@ a JDBC driver and datasource configuration. The extension generates:
 
 | Method | Path | Behavior |
 | --- | --- | --- |
-| GET | `/developers` | Filtered, paginated collection |
-| GET | `/developers/count` | Total number of entities, without filters |
-| GET | `/developers/{id}` | Entity, or 404 |
-| POST | `/developers` | Create; returns 201 and the entity |
-| PUT | `/developers/{id}` | Update; returns 404 if absent and 400 for a conflicting body ID |
-| DELETE | `/developers/{id}` | Delete; returns 204, or 404 if absent |
+| GET | `/assets` | Filtered, paginated collection |
+| GET | `/assets/count` | Total number of entities, without filters |
+| GET | `/assets/{id}` | Entity, or 404 |
+| POST | `/assets` | Create; returns 201 and the entity |
+| PUT | `/assets/{id}` | Update; returns 404 if absent and 400 for a conflicting body ID |
+| DELETE | `/assets/{id}` | Delete; returns 204, or 404 if absent |
 
 `@QOrderBy` applies when the request has no `sort` parameter; Quarkus Data's
 `?sort=` replaces the entire default order. Quarkus binds pagination parameters
 such as `page` and `size`. The list returns a JSON array, not a Jakarta Data
 `Page`; use `/count` for the unfiltered total.
 
-```http
-GET /developers?obj.name=Alice
-GET /developers?like.name=ali
-GET /developers?erange.createdOn=2026-01-01,2026-12-31
-GET /developers?range.createdOn=2026-01-01,2026-12-31&sort=-name&page=1&size=10
-```
+With the initial [test fixtures](integration-tests/src/main/resources/fixtures.sql),
+these requests return the indicated names:
+
+| Request | Names returned |
+| --- | --- |
+| `GET /assets?obj.name=Alpha` | Alpha |
+| `GET /assets?like.name=alp` | Alpha |
+| `GET /assets?erange.createdOn=2026-01-01,2026-12-31&sort=name` | Alpha, Beta, Gamma |
+| `GET /assets?range.createdOn=2026-01-01,2026-12-31&sort=-name&page=1&size=1` | Beta |
 
 ### Session models
 
@@ -63,15 +74,21 @@ The generated endpoints support both blocking models:
 | `ManagedEntity` or a plain `@Entity` | Stateful | Default `Long` or a supported custom ID |
 | `RecordEntity` or `RecordEntity.CustomId` | Stateless | Default `Long` or a supported custom ID |
 
-For example:
+For example, the integration application's
+[`RecordAsset`](integration-tests/src/main/java/dev/queryable/example/RecordAsset.java)
+uses a stateless session:
 
 ```java
 @Entity
-@QRs("/assets")
-public class Asset extends RecordEntity {
+@QRs("/record-assets")
+@QOrderBy("name asc")
+public class RecordAsset extends RecordEntity {
     @Q
     @QLike
     public String name;
+
+    @Q
+    public LocalDate createdOn;
 }
 ```
 
@@ -136,5 +153,24 @@ mvn clean verify
 The integration application uses H2 and tests generated CRUD endpoints,
 restrictions, default and requested ordering, and pagination.
 
-In dev mode, `integration-tests` also loads sample `/record-assets` from
-`dev-fixtures.sql`. These additional records are not loaded by the regular tests.
+Its entities are:
+
+| Entity | Route | Test coverage |
+| --- | --- | --- |
+| [`Asset`](integration-tests/src/main/java/dev/queryable/example/Asset.java) | `/assets` | Filters, ordering and pagination |
+| [`Widget`](integration-tests/src/main/java/dev/queryable/example/Widget.java) | `/widgets` | CRUD with a custom string ID |
+| [`GeneratedWidget`](integration-tests/src/main/java/dev/queryable/example/GeneratedWidget.java) | `/generated-widgets` | Generated numeric ID |
+| [`RecordAsset`](integration-tests/src/main/java/dev/queryable/example/RecordAsset.java) | `/record-assets` | Stateless CRUD, filters and pagination |
+| [`RecordWidget`](integration-tests/src/main/java/dev/queryable/example/RecordWidget.java) | `/record-widgets` | Stateless CRUD with a custom string ID |
+| [`RecordCustomIdAsset`](integration-tests/src/main/java/dev/queryable/example/RecordCustomIdAsset.java) | `/record-custom-id-assets` | Stateless CRUD with a generated string ID |
+| [`RecordCascadeAsset`](integration-tests/src/main/java/dev/queryable/example/RecordCascadeAsset.java) | `/record-cascade-assets` | Stateless inserts without cascading |
+| [`RecordCascadeChild`](integration-tests/src/main/java/dev/queryable/example/RecordCascadeChild.java) | None | Child used by the cascade test |
+
+[`fixtures.sql`](integration-tests/src/main/resources/fixtures.sql) preloads
+the `Asset` records Alpha, Beta and Gamma. In dev mode,
+[`dev-fixtures.sql`](integration-tests/src/main/resources/dev-fixtures.sql)
+also preloads `RecordAsset` records Keyboard, Laptop and Monitor. The regular
+tests create their own `RecordAsset` records instead.
+
+For example, in dev mode `GET /record-assets?like.name=lap` returns Laptop.
+The other entity tables start empty and are populated by the tests or API calls.
