@@ -135,3 +135,6 @@ mvn clean verify
 
 The integration application uses H2 and tests generated CRUD endpoints,
 restrictions, default and requested ordering, and pagination.
+
+In dev mode, `integration-tests` also loads sample `/record-assets` from
+`dev-fixtures.sql`. These additional records are not loaded by the regular tests.

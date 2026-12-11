@@ -149,7 +149,7 @@ public final class RestrictionExtractor implements ParameterExtractor {
                 continue;
             }
             if ((operator.equals("range") || operator.equals("erange"))
-                    && (type == String.class || type == Boolean.class || type == UUID.class)) {
+                    && (type.equals(String.class) || type.equals(Boolean.class) || type.equals(UUID.class))) {
                 throw new BadRequestException("Range is not supported for field: " + field);
             }
             String[] parts = operator.equals("equal") ? new String[] { value } : value.split(",", -1);
