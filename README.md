@@ -1,2 +1,106 @@
-# quarkus-data-queryable
-quarkus data queryable extension
+# Quarkus Data Queryable
+
+Experimental prototype for Quarkus 4.0.2. It builds Jakarta Data
+`Restriction<T>` objects from request parameters, generates REST CRUD endpoints,
+and uses Quarkus Data's existing REST support for `PageRequest` and `Order`.
+
+## Usage
+
+Annotate the entity fields that may be filtered:
+
+```java
+import dev.queryable.data.Q;
+import dev.queryable.data.QLike;
+import dev.queryable.data.QOrderBy;
+import dev.queryable.data.QRs;
+
+@Entity
+@QRs("/developers")
+@QOrderBy("surname asc,name asc")
+public class Developer extends ManagedEntity {
+    @Q
+    @QLike
+    public String name;
+
+    @Q
+    public String surname;
+
+    @Q
+    public LocalDate createdOn;
+}
+```
+
+No application repository or REST resource is required. Add the extension,
+a JDBC driver and datasource configuration. The extension generates:
+
+| Method | Path | Behavior |
+| --- | --- | --- |
+| GET | `/developers` | Filtered, paginated collection |
+| GET | `/developers/count` | Total number of entities, without filters |
+| GET | `/developers/{id}` | Entity, or 404 |
+| POST | `/developers` | Create; returns 201 and the entity |
+| PUT | `/developers/{id}` | Update; returns 404 if absent and 400 for a conflicting body ID |
+| DELETE | `/developers/{id}` | Delete; returns 204, or 404 if absent |
+
+`@QOrderBy` applies when the request has no `sort` parameter; Quarkus Data's
+`?sort=` replaces the entire default order. Quarkus binds pagination parameters
+such as `page` and `size`. The list returns a JSON array, not a Jakarta Data
+`Page`; use `/count` for the unfiltered total.
+
+```http
+GET /developers?obj.name=Alice
+GET /developers?like.name=ali
+GET /developers?erange.createdOn=2026-01-01,2026-12-31
+GET /developers?range.createdOn=2026-01-01,2026-12-31&sort=-name&page=1&size=10
+```
+
+## Prototype scope
+
+These are **new, separate annotations**, not a dependency on or a complete
+implementation of Quarkus Queryable:
+
+* `@Q` supports equality (`obj.field`) and inclusive `erange` / exclusive
+  `range` for numeric and temporal fields. This prototype also supports
+  `in.field` on `@Q`; original Queryable uses `@QList` for lists.
+* `@QLike` supports case-insensitive `like` / `notlike` substring matching and
+  presence-based `ie` / `nie` empty-string checks. SQL LIKE wildcards apply.
+* Both field annotations support `name` and `prefix`. `name` changes all
+  operators for that field; `prefix` changes only equality or positive LIKE.
+* `@QOrderBy` provides default ordering.
+
+`condition`, `options`, class-level `@Q`, other comparison operators and OR
+are not implemented. Unsupported standard comparison/OR prefixes return HTTP
+400. Known filter prefixes for unannotated fields also return HTTP 400; other
+unrecognized parameters are ignored. Filters combine with AND. Empty list
+values, repeated parameters, invalid values and reversed bounds return 400.
+Only explicitly annotated fields can be filtered; filtering is not an
+authorization mechanism.
+
+Supported `@Q` field types are `String`, `int`/`Integer`, `long`/`Long`,
+`BigDecimal`, `boolean`/`Boolean`, `LocalDate`, `LocalDateTime`, and `UUID`.
+Date and date-time values use ISO local formats. Values are trimmed; commas
+separate list and range values. Other limitations include no nested paths or
+custom predicates. `@QRs` requires a single identifier of type `String`,
+`Long`, `Integer`, or `UUID`. Composite IDs are not supported. Updates with a
+missing body ID populate it from the path; property-based ID access requires a
+setter. It uses the default persistence unit; multiple persistence units and
+native-image compatibility have not been verified.
+
+The generated resource uses a managed Quarkus Data repository adapter for
+CRUD. Dynamic search applies Jakarta Data restrictions with Hibernate's
+adapter, as in Hibernate's generated repository implementations. This
+prototype currently uses experimental/internal Quarkus Data and Hibernate
+APIs and does not generate an application repository.
+
+**Security:** generated CRUD endpoints have no authorization rules by default.
+Secure the paths with Quarkus HTTP authorization policies before deployment.
+Filters and `/count` are not authorization mechanisms.
+
+## Test
+
+```sh
+mvn clean verify
+```
+
+The integration application uses H2 and tests generated CRUD endpoints,
+restrictions, default and requested ordering, and pagination.

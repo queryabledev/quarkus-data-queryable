@@ -1,0 +1,4 @@
+name: Quarkus Data Queryable
+description: HTTP query parameters as Jakarta Data restrictions
+metadata:
+  status: experimental

@@ -1,0 +1,3 @@
+insert into Asset (id, name, description, createdOn, createdAt, externalId, amount, price, active) values (1, 'Alpha', 'LAPTOP', DATE '2026-01-01', TIMESTAMP '2026-01-01 00:00:00', '00000000-0000-0000-0000-000000000001', 10.50, 10, true);
+insert into Asset (id, name, description, createdOn, createdAt, externalId, amount, price, active) values (2, 'Beta', '', DATE '2026-06-15', TIMESTAMP '2026-06-15 12:00:00', '00000000-0000-0000-0000-000000000002', 20.50, 20, false);
+insert into Asset (id, name, description, createdOn, createdAt, externalId, amount, price, active) values (3, 'Gamma', null, DATE '2026-12-31', TIMESTAMP '2026-12-31 23:59:59', '00000000-0000-0000-0000-000000000003', 30.50, 30, true);
